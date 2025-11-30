@@ -1,5 +1,6 @@
 export type RootStackParamList = {
   Record: undefined;
+  Recordings: undefined;
   Player: {
     filePath: string;
     /**

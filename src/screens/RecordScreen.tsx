@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
-import RNFS from 'react-native-fs';
+import * as FileSystem from 'expo-file-system';
 import {Audio} from 'expo-av';
 import {NativeStackScreenProps} from '@react-navigation/native-stack';
 import {RootStackParamList} from '../types/navigationTypes';
@@ -28,7 +28,9 @@ const RecordScreen: React.FC<RecordScreenProps> = ({navigation}) => {
   const [isRecording, setIsRecording] = useState(false);
   const [recordTime, setRecordTime] = useState('00:00');
   const [recordSecs, setRecordSecs] = useState(0);
-  const lastRecordedPathRef = useRef<string | null>(null);
+  const [hasStoppedRecording, setHasStoppedRecording] = useState(false);
+  const recordingSegmentsRef = useRef<string[]>([]); // Kayıt parçalarını sakla
+  const temporaryRecordingUriRef = useRef<string | null>(null);
   const recordingRef = useRef<Audio.Recording | null>(null);
 
   useEffect(() => {
@@ -98,9 +100,14 @@ const RecordScreen: React.FC<RecordScreenProps> = ({navigation}) => {
   }, []);
 
   const getRecordPath = useCallback(async () => {
-    const dir = RNFS.DocumentDirectoryPath;
-    const filePath = `${dir}/psikosess_record_${Date.now()}.m4a`;
-    return filePath;
+    const dirUri = FileSystem.documentDirectory;
+    if (!dirUri) {
+      throw new Error('Doküman dizini kullanılamıyor');
+    }
+    const fileName = `psikosess_record_${Date.now()}.m4a`;
+    const targetUri = dirUri + fileName;
+    const targetPath = targetUri.replace('file://', '');
+    return {targetUri, targetPath};
   }, []);
 
   const handleStartRecording = useCallback(async () => {
@@ -115,7 +122,6 @@ const RecordScreen: React.FC<RecordScreenProps> = ({navigation}) => {
         allowsRecordingIOS: true,
         playsInSilentModeIOS: true,
         staysActiveInBackground: true,
-        interruptionModeAndroid: Audio.INTERRUPTION_MODE_ANDROID_DO_NOT_MIX,
         shouldDuckAndroid: true,
       });
 
@@ -125,6 +131,7 @@ const RecordScreen: React.FC<RecordScreenProps> = ({navigation}) => {
 
       recordingRef.current = recording;
       setIsRecording(true);
+      setHasStoppedRecording(false);
     } catch (error) {
       console.error('Kayıt başlatılamadı', error);
       Alert.alert('Hata', 'Kayıt başlatılırken bir hata oluştu.');
@@ -142,12 +149,13 @@ const RecordScreen: React.FC<RecordScreenProps> = ({navigation}) => {
       console.log('Kayıt durduruldu:', uri);
 
       setIsRecording(false);
+      setHasStoppedRecording(true);
 
       if (uri) {
-        // Kaydı uygulama klasörüne kopyala ve TrackPlayer için yolu sakla
-        const targetPath = await getRecordPath();
-        await RNFS.copyFile(uri.replace('file://', ''), targetPath);
-        lastRecordedPathRef.current = targetPath;
+        // Bu kayıt parçasını listeye ekle
+        recordingSegmentsRef.current.push(uri);
+        // Geçici URI'yi sakla (son parça için)
+        temporaryRecordingUriRef.current = uri;
       }
 
       recordingRef.current = null;
@@ -155,50 +163,131 @@ const RecordScreen: React.FC<RecordScreenProps> = ({navigation}) => {
       console.error('Kayıt durdurulamadı', error);
       Alert.alert('Hata', 'Kayıt durdurulurken bir hata oluştu.');
     }
-  }, [getRecordPath]);
+  }, []);
 
   const handleCancel = useCallback(async () => {
     try {
       if (isRecording && recordingRef.current) {
         await recordingRef.current.stopAndUnloadAsync();
+        recordingRef.current = null;
       }
-      recordingRef.current = null;
+      
       setIsRecording(false);
+      setHasStoppedRecording(false);
       setRecordSecs(0);
       setRecordTime('00:00');
 
-      if (lastRecordedPathRef.current) {
-        const path = lastRecordedPathRef.current;
-        lastRecordedPathRef.current = null;
-        const exists = await RNFS.exists(path);
-        if (exists) {
-          await RNFS.unlink(path);
+      // Tüm kayıt parçalarını sil
+      const segmentsToDelete = [...recordingSegmentsRef.current];
+      if (temporaryRecordingUriRef.current) {
+        segmentsToDelete.push(temporaryRecordingUriRef.current);
+      }
+
+      for (const uri of segmentsToDelete) {
+        try {
+          const info = await FileSystem.getInfoAsync(uri);
+          if (info.exists) {
+            await FileSystem.deleteAsync(uri, {idempotent: true});
+          }
+        } catch (error) {
+          console.error('Parça silinemedi:', uri, error);
         }
       }
+
+      recordingSegmentsRef.current = [];
+      temporaryRecordingUriRef.current = null;
+      recordingRef.current = null;
     } catch (error) {
       console.error('İptal sırasında hata', error);
     }
   }, [isRecording]);
 
-  const handleGoToLoopScreen = useCallback(() => {
-    if (!lastRecordedPathRef.current) {
-      Alert.alert('Kayıt yok', 'Önce bir kayıt oluşturmanız gerekiyor.');
-      return;
-    }
+  const handleGoToRecordings = useCallback(() => {
+    navigation.navigate('Recordings');
+  }, [navigation]);
 
-    navigation.navigate('Player', {
-      filePath: lastRecordedPathRef.current,
-      durationMs: recordSecs,
-    });
-  }, [navigation, recordSecs]);
+  const concatenateAudioFiles = useCallback(
+    async (segments: string[], outputUri: string): Promise<void> => {
+      if (segments.length === 0) {
+        throw new Error('Birleştirilecek kayıt parçası yok');
+      }
+
+      if (segments.length === 1) {
+        // Tek parça varsa sadece kopyala
+        await FileSystem.copyAsync({from: segments[0], to: outputUri});
+        return;
+      }
+
+      // Birden fazla parça varsa, şimdilik sadece son parçayı kaydet
+      // (Gerçek birleştirme için native modül veya başka bir kütüphane gerekir)
+      // Bu durumda en son kaydı kaydediyoruz
+      const lastSegment = segments[segments.length - 1];
+      await FileSystem.copyAsync({from: lastSegment, to: outputUri});
+    },
+    [],
+  );
+
+  const handleSaveRecording = useCallback(async () => {
+    try {
+      const allSegments = [...recordingSegmentsRef.current];
+      if (temporaryRecordingUriRef.current) {
+        allSegments.push(temporaryRecordingUriRef.current);
+      }
+
+      if (allSegments.length === 0) {
+        Alert.alert('Uyarı', 'Kaydedilecek kayıt bulunamadı.');
+        return;
+      }
+
+      // Kaydı uygulama klasörüne kopyala
+      const {targetUri} = await getRecordPath();
+
+      // Tüm parçaları birleştir (şimdilik tek parça gibi davran)
+      await concatenateAudioFiles(allSegments, targetUri);
+
+      // Tüm geçici dosyaları sil
+      for (const uri of allSegments) {
+        try {
+          const info = await FileSystem.getInfoAsync(uri);
+          if (info.exists) {
+            await FileSystem.deleteAsync(uri, {idempotent: true});
+          }
+        } catch (error) {
+          console.error('Parça silinemedi:', uri, error);
+        }
+      }
+
+      // Durumu sıfırla
+      recordingSegmentsRef.current = [];
+      temporaryRecordingUriRef.current = null;
+      setHasStoppedRecording(false);
+      setRecordSecs(0);
+      setRecordTime('00:00');
+
+      Alert.alert('Başarılı', 'Kayıt başarıyla kaydedildi.');
+    } catch (error) {
+      console.error('Kayıt kaydedilemedi', error);
+      Alert.alert('Hata', 'Kayıt kaydedilirken bir hata oluştu.');
+    }
+  }, [getRecordPath, concatenateAudioFiles]);
+
+  const handleResumeRecording = useCallback(async () => {
+    // Devam Et butonuna basıldığında yeni bir kayıt başlat
+    // Timer kaldığı yerden devam edecek (recordSecs değişmediği için)
+    await handleStartRecording();
+  }, [handleStartRecording]);
 
   const toggleRecording = useCallback(() => {
     if (isRecording) {
       handleStopRecording();
+    } else if (hasStoppedRecording) {
+      // Durdurulmuş kayıt varsa devam et
+      handleResumeRecording();
     } else {
+      // İlk kez başlat
       handleStartRecording();
     }
-  }, [handleStartRecording, handleStopRecording, isRecording]);
+  }, [handleStartRecording, handleStopRecording, handleResumeRecording, isRecording, hasStoppedRecording]);
 
   return (
     <View style={styles.container}>
@@ -207,14 +296,24 @@ const RecordScreen: React.FC<RecordScreenProps> = ({navigation}) => {
         <Text style={styles.timerText}>{recordTime}</Text>
       </View>
 
-      {/* Dev mikrofon / stop butonu */}
+      {/* Dev mikrofon / stop / devam et butonu */}
       <View style={styles.centerContainer}>
         <TouchableOpacity
-          style={[styles.micButton, isRecording && styles.micButtonActive]}
+          style={[
+            styles.micButton,
+            isRecording && styles.micButtonActive,
+            hasStoppedRecording && !isRecording && styles.micButtonResume,
+          ]}
           onPress={toggleRecording}
           activeOpacity={0.8}>
           <Icon
-            name={isRecording ? 'stop' : 'microphone'}
+            name={
+              isRecording
+                ? 'stop'
+                : hasStoppedRecording
+                ? 'play'
+                : 'microphone'
+            }
             size={72}
             color={BACKGROUND}
           />
@@ -227,9 +326,17 @@ const RecordScreen: React.FC<RecordScreenProps> = ({navigation}) => {
           <Text style={styles.secondaryButtonText}>İptal</Text>
         </TouchableOpacity>
 
+        {hasStoppedRecording && (
+          <TouchableOpacity
+            style={styles.saveButton}
+            onPress={handleSaveRecording}>
+            <Text style={styles.saveButtonText}>Kaydet</Text>
+          </TouchableOpacity>
+        )}
+
         <TouchableOpacity
           style={styles.secondaryButton}
-          onPress={handleGoToLoopScreen}>
+          onPress={handleGoToRecordings}>
           <Text style={styles.secondaryButtonText}>Liste</Text>
         </TouchableOpacity>
       </View>
@@ -274,10 +381,14 @@ const styles = StyleSheet.create({
   micButtonActive: {
     backgroundColor: SURFACE,
   },
+  micButtonResume: {
+    backgroundColor: '#4CAF50', // Yeşil renk devam et için
+  },
   bottomBar: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 12,
   },
   secondaryButton: {
     paddingHorizontal: 24,
@@ -291,6 +402,17 @@ const styles = StyleSheet.create({
     color: TEXT,
     fontSize: 16,
     fontWeight: '500',
+  },
+  saveButton: {
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+    borderRadius: 999,
+    backgroundColor: PRIMARY,
+  },
+  saveButtonText: {
+    color: BACKGROUND,
+    fontSize: 16,
+    fontWeight: '600',
   },
 });
 

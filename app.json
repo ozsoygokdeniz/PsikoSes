@@ -1,4 +1,21 @@
 {
-  "name": "PsikoSes075",
-  "displayName": "PsikoSes075"
+  "expo": {
+    "name": "psikoses",
+    "slug": "psikoses",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "android": {
+      "package": "com.psikoses075.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#ffffff"
+      }
+    },
+    "ios": {
+      "bundleIdentifier": "com.psikoses075.app"
+    },
+    "plugins": [
+      "expo-av"
+    ]
+  }
 }

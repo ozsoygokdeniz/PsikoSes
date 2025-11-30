@@ -10,6 +10,7 @@ import {createNativeStackNavigator} from '@react-navigation/native-stack';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 import RecordScreen from './src/screens/RecordScreen';
 import PlayerScreen from './src/screens/PlayerScreen';
+import RecordingsScreen from './src/screens/RecordingsScreen';
 import {RootStackParamList} from './src/types/navigationTypes';
 
 const PRIMARY = '#fd3436';
@@ -49,6 +50,11 @@ function App() {
             name="Record"
             component={RecordScreen}
             options={{title: 'PsikoSes - Kayıt'}}
+          />
+          <Stack.Screen
+            name="Recordings"
+            component={RecordingsScreen}
+            options={{title: 'Kayıtlar'}}
           />
           <Stack.Screen
             name="Player"

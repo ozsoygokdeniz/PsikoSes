@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Alert, StyleSheet, Text, TouchableOpacity, View} from 'react-native';
+import {Alert, FlatList, StyleSheet, Text, TouchableOpacity, View} from 'react-native';
 import TrackPlayer, {
   AppKilledPlaybackBehavior,
   Capability,
@@ -22,11 +22,80 @@ export type PlayerScreenProps = NativeStackScreenProps<
   'Player'
 >;
 
-const DURATIONS_MINUTES = [30, 60, 90];
+const MIN_TOTAL_MINUTES = 30;
+const ITEM_HEIGHT = 40;
+const HOURS = Array.from({length: 24}, (_, i) => i);
+const MINUTES = Array.from({length: 60}, (_, i) => i);
+
+type NumberWheelPickerProps = {
+  data: number[];
+  value: number;
+  onChange: (value: number) => void;
+};
+
+const NumberWheelPicker: React.FC<NumberWheelPickerProps> = ({
+  data,
+  value,
+  onChange,
+}) => {
+  const listRef = useRef<FlatList<number> | null>(null);
+
+  useEffect(() => {
+    const index = data.indexOf(value);
+    if (index >= 0) {
+      listRef.current?.scrollToIndex({index, animated: false});
+    }
+  }, [data, value]);
+
+  const handleMomentumEnd = (e: any) => {
+    const offsetY = e.nativeEvent.contentOffset.y;
+    const index = Math.round(offsetY / ITEM_HEIGHT);
+    const clamped = Math.max(0, Math.min(index, data.length - 1));
+    const newValue = data[clamped];
+    if (newValue !== value) {
+      onChange(newValue);
+    }
+  };
+
+  const renderItem = ({item}: {item: number}) => {
+    const isSelected = item === value;
+    return (
+      <View style={[styles.wheelItem, isSelected && styles.wheelItemSelected]}>
+        <Text
+          style={[
+            styles.wheelItemText,
+            isSelected && styles.wheelItemTextSelected,
+          ]}>
+          {item.toString().padStart(2, '0')}
+        </Text>
+      </View>
+    );
+  };
+
+  return (
+    <FlatList
+      ref={listRef}
+      data={data}
+      keyExtractor={item => String(item)}
+      renderItem={renderItem}
+      showsVerticalScrollIndicator={false}
+      snapToInterval={ITEM_HEIGHT}
+      decelerationRate="fast"
+      getItemLayout={(_, index) => ({
+        length: ITEM_HEIGHT,
+        offset: ITEM_HEIGHT * index,
+        index,
+      })}
+      onMomentumScrollEnd={handleMomentumEnd}
+      contentContainerStyle={styles.wheelListContent}
+    />
+  );
+};
 
 const PlayerScreen: React.FC<PlayerScreenProps> = ({route}) => {
   const {filePath} = route.params;
-  const [selectedMinutes, setSelectedMinutes] = useState<number>(60);
+  const [hours, setHours] = useState<number>(0);
+  const [minutes, setMinutes] = useState<number>(30);
   const [isLooping, setIsLooping] = useState(false);
   const [remainingMs, setRemainingMs] = useState<number | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -74,15 +143,20 @@ const PlayerScreen: React.FC<PlayerScreenProps> = ({route}) => {
     };
   }, [filePath]);
 
-  const startLoop = useCallback(
-    async (minutes: number) => {
-      try {
-        await TrackPlayer.setRepeatMode(RepeatMode.Track);
-        await TrackPlayer.play();
-        setIsLooping(true);
-        const totalMs = minutes * 60 * 1000;
-        const endAt = Date.now() + totalMs;
-        setRemainingMs(totalMs);
+  const startLoop = useCallback(async () => {
+    try {
+      const totalMinutes = hours * 60 + minutes;
+      if (totalMinutes < MIN_TOTAL_MINUTES) {
+        Alert.alert('Süre çok kısa', 'Minimum süre 30 dakika olmalı.');
+        return;
+      }
+
+      await TrackPlayer.setRepeatMode(RepeatMode.Track);
+      await TrackPlayer.play();
+      setIsLooping(true);
+      const totalMs = totalMinutes * 60 * 1000;
+      const endAt = Date.now() + totalMs;
+      setRemainingMs(totalMs);
 
         if (timerRef.current) {
           clearInterval(timerRef.current as any);
@@ -107,7 +181,7 @@ const PlayerScreen: React.FC<PlayerScreenProps> = ({route}) => {
         Alert.alert('Hata', 'Loop başlatılırken bir hata oluştu.');
       }
     },
-    [],
+    [hours, minutes],
   );
 
   const stopLoop = useCallback(async () => {
@@ -144,24 +218,25 @@ const PlayerScreen: React.FC<PlayerScreenProps> = ({route}) => {
       <Text style={styles.subtitle}>Kaydınız seçtiğiniz süre boyunca loop edilir.</Text>
 
       <View style={styles.durationContainer}>
-        {DURATIONS_MINUTES.map(min => {
-          const selected = selectedMinutes === min;
-          return (
-            <TouchableOpacity
-              key={min}
-              style={[
-                styles.durationChip,
-                selected && styles.durationChipSelected,
-              ]}
-              onPress={() => setSelectedMinutes(min)}>
-              <Text
-                style={[
-                  styles.durationChipText,
-                  selected && styles.durationChipTextSelected,
-                ]}>{`${min} dk`}</Text>
-            </TouchableOpacity>
-          );
-        })}
+        <Text style={styles.durationLabel}>Süre seç</Text>
+        <View style={styles.wheelsRow}>
+          <View style={styles.wheelColumn}>
+            <NumberWheelPicker data={HOURS} value={hours} onChange={setHours} />
+            <Text style={styles.wheelUnit}>saat</Text>
+          </View>
+          <View style={styles.wheelColumn}>
+            <NumberWheelPicker
+              data={MINUTES}
+              value={minutes}
+              onChange={setMinutes}
+            />
+            <Text style={styles.wheelUnit}>dakika</Text>
+          </View>
+        </View>
+        <Text style={styles.selectedDurationText}>
+          Seçilen süre: {hours} sa {minutes.toString().padStart(2, '0')} dk
+        </Text>
+        <Text style={styles.helperText}>Minimum 30 dakika</Text>
       </View>
 
       <View style={styles.loopInfoContainer}>
@@ -172,7 +247,7 @@ const PlayerScreen: React.FC<PlayerScreenProps> = ({route}) => {
       <View style={styles.controlsContainer}>
         <TouchableOpacity
           style={[styles.primaryButton, isLooping && styles.primaryButtonActive]}
-          onPress={() => startLoop(selectedMinutes)}>
+          onPress={startLoop}>
           <Icon
             name={isLooping ? 'repeat' : 'play-circle-outline'}
             size={32}
@@ -213,31 +288,56 @@ const styles = StyleSheet.create({
     marginBottom: 24,
   },
   durationContainer: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
     marginBottom: 24,
   },
-  durationChip: {
-    flex: 1,
-    marginHorizontal: 4,
-    paddingVertical: 12,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: TEXT,
-    alignItems: 'center',
-    backgroundColor: '#151515',
-  },
-  durationChipSelected: {
-    backgroundColor: PRIMARY,
-    borderColor: PRIMARY,
-  },
-  durationChipText: {
+  durationLabel: {
     color: TEXT,
-    fontSize: 16,
-    fontWeight: '500',
+    fontSize: 14,
+    marginBottom: 8,
   },
-  durationChipTextSelected: {
-    color: BACKGROUND,
+  wheelsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-evenly',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  wheelColumn: {
+    alignItems: 'center',
+    height: ITEM_HEIGHT * 5,
+    width: 80,
+    overflow: 'hidden',
+  },
+  wheelUnit: {
+    marginTop: 4,
+    color: TEXT,
+    fontSize: 12,
+  },
+  wheelListContent: {
+    paddingVertical: ITEM_HEIGHT * 2,
+  },
+  wheelItem: {
+    height: ITEM_HEIGHT,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  wheelItemSelected: {},
+  wheelItemText: {
+    color: TEXT,
+    fontSize: 18,
+  },
+  wheelItemTextSelected: {
+    color: SURFACE,
+    fontSize: 20,
+    fontWeight: '700',
+  },
+  selectedDurationText: {
+    color: SURFACE,
+    fontSize: 14,
+  },
+  helperText: {
+    color: TEXT,
+    fontSize: 12,
+    marginTop: 4,
   },
   loopInfoContainer: {
     marginTop: 8,
